@@ -1,0 +1,12 @@
+[Unit]
+Description=Vault Auto-Unseal Service
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ bootstrap_dir }}/vault-unseal.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,172 @@
+---
+# =============================================================================
+# Common Role - System Preparation
+# =============================================================================
+# Prepares the target system with required packages, firewall rules, and settings
+
+- name: Gather facts
+  ansible.builtin.setup:
+    gather_subset:
+      - network
+      - hardware
+  tags: always
+
+# -----------------------------------------------------------------------------
+# Package Installation
+# -----------------------------------------------------------------------------
+- name: Install required packages
+  ansible.builtin.dnf:
+    name:
+      - curl
+      - wget
+      - git
+      - jq
+      - python3-pip
+      - python3-kubernetes
+      - python3-docker
+      - tar
+      - unzip
+      - openssl
+      - policycoreutils-python-utils
+      - container-selinux
+    state: present
+  tags:
+    - common
+    - packages
+
+- name: Install Python packages for Ansible modules
+  ansible.builtin.pip:
+    name:
+      - kubernetes
+      - docker
+      - PyYAML
+      - jsonpatch
+    state: present
+  tags:
+    - common
+    - packages
+
+# -----------------------------------------------------------------------------
+# Firewall Configuration
+# -----------------------------------------------------------------------------
+- name: Ensure firewalld is running
+  ansible.builtin.systemd:
+    name: firewalld
+    state: started
+    enabled: true
+  tags:
+    - common
+    - firewall
+
+- name: Open required ports for K3s
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    state: enabled
+    immediate: true
+  loop:
+    - 80/tcp      # HTTP
+    - 443/tcp     # HTTPS
+    - 6443/tcp    # Kubernetes API
+    - 10250/tcp   # Kubelet metrics
+  tags:
+    - common
+    - firewall
+
+- name: Allow masquerading for container networking
+  ansible.posix.firewalld:
+    masquerade: true
+    state: enabled
+    permanent: true
+    immediate: true
+  tags:
+    - common
+    - firewall
+
+# -----------------------------------------------------------------------------
+# System Settings
+# -----------------------------------------------------------------------------
+- name: Set sysctl parameters for Kubernetes
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: 'net.bridge.bridge-nf-call-iptables', value: '1' }
+    - { name: 'net.bridge.bridge-nf-call-ip6tables', value: '1' }
+    - { name: 'net.ipv4.ip_forward', value: '1' }
+    - { name: 'fs.inotify.max_user_instances', value: '8192' }
+    - { name: 'fs.inotify.max_user_watches', value: '524288' }
+  tags:
+    - common
+    - sysctl
+
+- name: Load required kernel modules
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+    persistent: present
+  loop:
+    - br_netfilter
+    - overlay
+  tags:
+    - common
+    - kernel
+
+# -----------------------------------------------------------------------------
+# Directory Setup
+# -----------------------------------------------------------------------------
+- name: Create bootstrap directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+    owner: root
+    group: root
+  loop:
+    - "{{ bootstrap_dir }}"
+    - "{{ credentials_dir }}"
+  tags:
+    - common
+    - directories
+
+- name: Set secure permissions on credentials directory
+  ansible.builtin.file:
+    path: "{{ credentials_dir }}"
+    state: directory
+    mode: '0700'
+    owner: root
+    group: root
+  tags:
+    - common
+    - directories
+
+# -----------------------------------------------------------------------------
+# Docker Check
+# -----------------------------------------------------------------------------
+- name: Check if Docker is installed
+  ansible.builtin.command: docker --version
+  register: docker_check
+  changed_when: false
+  failed_when: false
+  tags:
+    - common
+    - docker
+
+- name: Ensure Docker service is running
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+  when: docker_check.rc == 0
+  tags:
+    - common
+    - docker
+
+- name: Display host IP for reference
+  ansible.builtin.debug:
+    msg: "Host IP detected as: {{ host_ip }}"
+  tags:
+    - common

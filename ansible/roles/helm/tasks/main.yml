@@ -1,0 +1,75 @@
+---
+# =============================================================================
+# Helm Role - Install Helm Package Manager
+# =============================================================================
+
+- name: Check if Helm is already installed
+  ansible.builtin.command: helm version --short
+  register: helm_check
+  changed_when: false
+  failed_when: false
+  tags:
+    - helm
+    - tools
+
+- name: Download Helm installation script
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+    dest: /tmp/get-helm-3.sh
+    mode: '0755'
+  when: helm_check.rc != 0
+  tags:
+    - helm
+    - tools
+
+- name: Install Helm
+  ansible.builtin.command: /tmp/get-helm-3.sh
+  when: helm_check.rc != 0
+  tags:
+    - helm
+    - tools
+
+- name: Verify Helm installation
+  ansible.builtin.command: helm version --short
+  register: helm_version
+  changed_when: false
+  tags:
+    - helm
+    - tools
+
+- name: Display Helm version
+  ansible.builtin.debug:
+    msg: "Helm installed: {{ helm_version.stdout }}"
+  tags:
+    - helm
+    - tools
+
+# -----------------------------------------------------------------------------
+# Add Common Helm Repositories
+# -----------------------------------------------------------------------------
+- name: Add Helm repositories
+  kubernetes.core.helm_repository:
+    name: "{{ item.name }}"
+    repo_url: "{{ item.url }}"
+  loop:
+    - { name: 'jetstack', url: 'https://charts.jetstack.io' }
+    - { name: 'hashicorp', url: 'https://helm.releases.hashicorp.com' }
+    - { name: 'argo', url: 'https://argoproj.github.io/argo-helm' }
+    - { name: 'gitea', url: 'https://dl.gitea.io/charts' }
+    - { name: 'external-secrets', url: 'https://charts.external-secrets.io' }
+    - { name: 'prometheus-community', url: 'https://prometheus-community.github.io/helm-charts' }
+    - { name: 'grafana', url: 'https://grafana.github.io/helm-charts' }
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - helm
+    - repos
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  tags:
+    - helm
+    - repos

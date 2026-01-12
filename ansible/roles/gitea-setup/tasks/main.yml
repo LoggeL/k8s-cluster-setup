@@ -1,0 +1,242 @@
+---
+# =============================================================================
+# Gitea Setup Role - Configure Gitea and Create GitOps Repository
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Wait for Gitea
+# -----------------------------------------------------------------------------
+- name: Wait for Gitea to be ready
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/version"
+    method: GET
+    status_code: 200
+  register: gitea_ready
+  until: gitea_ready.status == 200
+  retries: 30
+  delay: 5
+  tags:
+    - gitea
+    - setup
+
+# -----------------------------------------------------------------------------
+# Create Admin User
+# -----------------------------------------------------------------------------
+- name: Check if admin user exists
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/users/{{ gitea_admin_user }}"
+    method: GET
+    status_code: [200, 404]
+  register: admin_check
+  tags:
+    - gitea
+    - setup
+
+- name: Create admin user via Gitea CLI
+  community.docker.docker_container_exec:
+    container: gitea
+    command: >
+      gitea admin user create 
+      --username {{ gitea_admin_user }} 
+      --password {{ gitea_admin_password }} 
+      --email {{ gitea_admin_email }} 
+      --admin
+  register: admin_create
+  when: admin_check.status == 404
+  failed_when: 
+    - admin_create.rc != 0
+    - "'already exists' not in admin_create.stderr | default('')"
+  tags:
+    - gitea
+    - setup
+
+- name: Save Gitea admin credentials
+  ansible.builtin.copy:
+    content: |
+      Gitea Admin Credentials
+      =======================
+      URL: https://{{ gitea_subdomain }}.{{ domain }}
+      Username: {{ gitea_admin_user }}
+      Password: {{ gitea_admin_password }}
+      Email: {{ gitea_admin_email }}
+    dest: "{{ credentials_dir }}/gitea-admin.txt"
+    mode: '0600'
+    owner: root
+    group: root
+  tags:
+    - gitea
+    - setup
+
+# -----------------------------------------------------------------------------
+# Generate Access Token
+# -----------------------------------------------------------------------------
+- name: Check for existing access token
+  ansible.builtin.stat:
+    path: "{{ credentials_dir }}/gitea-token.txt"
+  register: token_file
+  tags:
+    - gitea
+    - setup
+
+- name: Generate access token for API operations
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/users/{{ gitea_admin_user }}/tokens"
+    method: POST
+    url_username: "{{ gitea_admin_user }}"
+    url_password: "{{ gitea_admin_password }}"
+    force_basic_auth: true
+    body_format: json
+    body:
+      name: "ansible-automation"
+      scopes:
+        - "write:repository"
+        - "write:user"
+        - "write:organization"
+    status_code: [201, 422]  # 422 if token already exists
+  register: token_result
+  when: not token_file.stat.exists
+  tags:
+    - gitea
+    - setup
+
+- name: Save access token
+  ansible.builtin.copy:
+    content: "{{ token_result.json.sha1 }}"
+    dest: "{{ credentials_dir }}/gitea-token.txt"
+    mode: '0600'
+    owner: root
+    group: root
+  when: 
+    - token_result is changed
+    - token_result.status == 201
+  tags:
+    - gitea
+    - setup
+
+- name: Read access token
+  ansible.builtin.slurp:
+    src: "{{ credentials_dir }}/gitea-token.txt"
+  register: gitea_token_file
+  failed_when: false
+  tags:
+    - gitea
+    - setup
+
+- name: Set token fact
+  ansible.builtin.set_fact:
+    gitea_token: "{{ gitea_token_file.content | b64decode | trim }}"
+  when: gitea_token_file.content is defined
+  tags:
+    - gitea
+    - setup
+
+# -----------------------------------------------------------------------------
+# Create GitOps Repository
+# -----------------------------------------------------------------------------
+- name: Check if gitops repository exists
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/repos/{{ gitea_admin_user }}/{{ gitops_repo_name }}"
+    method: GET
+    headers:
+      Authorization: "token {{ gitea_token | default('') }}"
+    url_username: "{{ gitea_admin_user }}"
+    url_password: "{{ gitea_admin_password }}"
+    force_basic_auth: "{{ gitea_token is not defined }}"
+    status_code: [200, 404]
+  register: repo_check
+  tags:
+    - gitea
+    - setup
+
+- name: Create gitops repository
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/user/repos"
+    method: POST
+    url_username: "{{ gitea_admin_user }}"
+    url_password: "{{ gitea_admin_password }}"
+    force_basic_auth: true
+    body_format: json
+    body:
+      name: "{{ gitops_repo_name }}"
+      description: "{{ gitops_repo_description }}"
+      private: false
+      auto_init: true
+      default_branch: main
+    status_code: 201
+  when: repo_check.status == 404
+  tags:
+    - gitea
+    - setup
+
+# -----------------------------------------------------------------------------
+# Push GitOps Manifests
+# -----------------------------------------------------------------------------
+- name: Create temporary directory for git operations
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: gitops_
+  register: git_temp_dir
+  tags:
+    - gitea
+    - setup
+
+- name: Clone gitops repository
+  ansible.builtin.git:
+    repo: "http://{{ gitea_admin_user }}:{{ gitea_admin_password }}@127.0.0.1:{{ gitea_http_port }}/{{ gitea_admin_user }}/{{ gitops_repo_name }}.git"
+    dest: "{{ git_temp_dir.path }}/{{ gitops_repo_name }}"
+    version: main
+    force: true
+  tags:
+    - gitea
+    - setup
+
+- name: Copy gitops manifests to repository
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../gitops/"
+    dest: "{{ git_temp_dir.path }}/{{ gitops_repo_name }}/"
+    mode: preserve
+  tags:
+    - gitea
+    - setup
+
+- name: Configure git user
+  ansible.builtin.shell: |
+    cd {{ git_temp_dir.path }}/{{ gitops_repo_name }}
+    git config user.email "ansible@localhost"
+    git config user.name "Ansible Automation"
+  tags:
+    - gitea
+    - setup
+
+- name: Commit and push gitops manifests
+  ansible.builtin.shell: |
+    cd {{ git_temp_dir.path }}/{{ gitops_repo_name }}
+    git add -A
+    git diff --staged --quiet && echo "No changes to commit" && exit 0
+    git commit -m "Initial GitOps manifests from Ansible"
+    git push origin main
+  register: git_push
+  changed_when: "'No changes to commit' not in git_push.stdout"
+  tags:
+    - gitea
+    - setup
+
+- name: Clean up temporary directory
+  ansible.builtin.file:
+    path: "{{ git_temp_dir.path }}"
+    state: absent
+  tags:
+    - gitea
+    - setup
+
+- name: Display Gitea setup summary
+  ansible.builtin.debug:
+    msg:
+      - "Gitea setup complete!"
+      - "URL: https://{{ gitea_subdomain }}.{{ domain }}"
+      - "Admin: {{ gitea_admin_user }}"
+      - "GitOps repo: https://{{ gitea_subdomain }}.{{ domain }}/{{ gitea_admin_user }}/{{ gitops_repo_name }}"
+      - "Credentials saved to: {{ credentials_dir }}/gitea-admin.txt"
+  tags:
+    - gitea
+    - setup

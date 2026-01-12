@@ -1,0 +1,91 @@
+---
+# =============================================================================
+# Gitea K8s Application (Phase 4 Migration)
+# =============================================================================
+# This application is DISABLED by default.
+# Enable it when ready to migrate Gitea from Docker to Kubernetes.
+#
+# Migration Steps:
+# 1. Backup Gitea data: gitea dump -c /etc/gitea/app.ini
+# 2. Set enabled: true in values below (change gitea.enabled to true)
+# 3. Wait for K8s Gitea to deploy
+# 4. Restore backup to K8s Gitea
+# 5. Update ArgoCD repository URL to point to K8s Gitea
+# 6. Update DNS/Ingress to point to K8s Gitea
+# 7. Stop Docker Gitea container
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gitea-k8s
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://dl.gitea.io/charts
+    chart: gitea
+    targetRevision: 10.1.1
+    helm:
+      releaseName: gitea
+      values: |
+        # DISABLED - Enable when ready for migration
+        # Change to true to enable
+        replicaCount: 0
+
+        gitea:
+          admin:
+            existingSecret: gitea-admin-secret  # From External Secrets
+          config:
+            database:
+              DB_TYPE: sqlite3
+            server:
+              DOMAIN: gitea.example.com  # TODO: Update
+              ROOT_URL: https://gitea.example.com/
+            service:
+              DISABLE_REGISTRATION: true
+
+        ingress:
+          enabled: true
+          className: traefik
+          annotations:
+            cert-manager.io/cluster-issuer: letsencrypt-prod
+          hosts:
+            - host: gitea.example.com  # TODO: Update
+              paths:
+                - path: /
+                  pathType: Prefix
+          tls:
+            - secretName: gitea-k8s-tls
+              hosts:
+                - gitea.example.com
+
+        persistence:
+          enabled: true
+          size: 10Gi
+
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+        # Use SQLite for simplicity
+        postgresql:
+          enabled: false
+        postgresql-ha:
+          enabled: false
+        redis-cluster:
+          enabled: false
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gitea
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

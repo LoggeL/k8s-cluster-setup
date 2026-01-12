@@ -1,0 +1,57 @@
+---
+# =============================================================================
+# Vault Helm Values (for Phase 4 Migration)
+# =============================================================================
+
+global:
+  enabled: true
+
+server:
+  enabled: true
+  standalone:
+    enabled: true
+    config: |
+      ui = true
+      
+      listener "tcp" {
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+        tls_disable = true
+      }
+      
+      storage "file" {
+        path = "/vault/data"
+      }
+
+  dataStorage:
+    enabled: true
+    size: 5Gi
+    storageClass: local-path
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      traefik.ingress.kubernetes.io/router.entrypoints: websecure
+      traefik.ingress.kubernetes.io/router.tls: "true"
+    hosts:
+      - host: vault.example.com
+    tls:
+      - secretName: vault-k8s-tls
+        hosts:
+          - vault.example.com
+
+ui:
+  enabled: true
+
+injector:
+  enabled: false  # Optional: Enable for sidecar injection

@@ -1,0 +1,125 @@
+---
+# =============================================================================
+# K8s Cluster Setup - Configuration Variables
+# =============================================================================
+# IMPORTANT: Update the values marked with "CHANGE THIS" before running
+
+# -----------------------------------------------------------------------------
+# Domain Configuration
+# -----------------------------------------------------------------------------
+# CHANGE THIS: Your domain name
+domain: example.com
+
+# CHANGE THIS: Email for Let's Encrypt certificates
+letsencrypt_email: admin@example.com
+
+# Subdomains for services
+gitea_subdomain: gitea
+vault_subdomain: vault
+argocd_subdomain: argocd
+grafana_subdomain: grafana
+prometheus_subdomain: prometheus
+
+# -----------------------------------------------------------------------------
+# Server Configuration
+# -----------------------------------------------------------------------------
+# Automatically detected - override if needed
+host_ip: "{{ ansible_default_ipv4.address }}"
+
+# Bootstrap directory on target server
+bootstrap_dir: /opt/bootstrap
+credentials_dir: "{{ bootstrap_dir }}/credentials"
+
+# -----------------------------------------------------------------------------
+# K3s Configuration
+# -----------------------------------------------------------------------------
+k3s_version: v1.29.0+k3s1
+k3s_config_dir: /etc/rancher/k3s
+kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+
+# K3s installation options
+k3s_disable_components:
+  - servicelb  # We'll use Traefik for load balancing
+  # - traefik  # Keep Traefik enabled
+
+# -----------------------------------------------------------------------------
+# Docker Bootstrap Configuration
+# -----------------------------------------------------------------------------
+docker_network_name: bootstrap-net
+
+# Gitea settings
+gitea_version: "1.21"
+gitea_http_port: 3000
+gitea_ssh_port: 2222
+gitea_data_dir: "{{ bootstrap_dir }}/gitea/data"
+gitea_config_dir: "{{ bootstrap_dir }}/gitea/config"
+
+# Vault settings
+vault_version: "1.15"
+vault_port: 8200
+vault_data_dir: "{{ bootstrap_dir }}/vault/data"
+vault_config_dir: "{{ bootstrap_dir }}/vault/config"
+
+# -----------------------------------------------------------------------------
+# Helm Chart Versions
+# -----------------------------------------------------------------------------
+cert_manager_version: v1.14.0
+argocd_version: 5.51.0
+external_secrets_version: 0.9.11
+prometheus_stack_version: 55.5.0
+
+# -----------------------------------------------------------------------------
+# Namespace Configuration
+# -----------------------------------------------------------------------------
+namespaces:
+  cert_manager: cert-manager
+  argocd: argocd
+  vault: vault
+  gitea: gitea
+  external_secrets: external-secrets
+  monitoring: monitoring
+
+# -----------------------------------------------------------------------------
+# ArgoCD Configuration
+# -----------------------------------------------------------------------------
+argocd_repo_name: gitops
+argocd_repo_path: ""  # Root of repo
+
+# -----------------------------------------------------------------------------
+# Gitea Repository Configuration
+# -----------------------------------------------------------------------------
+gitops_repo_name: gitops
+gitops_repo_description: "GitOps repository for Kubernetes applications"
+
+# -----------------------------------------------------------------------------
+# TLS Configuration
+# -----------------------------------------------------------------------------
+cluster_issuer_name: letsencrypt-prod
+# Use letsencrypt-staging for testing to avoid rate limits
+# cluster_issuer_name: letsencrypt-staging
+
+# -----------------------------------------------------------------------------
+# Resource Limits (adjust based on your server capacity)
+# -----------------------------------------------------------------------------
+resources:
+  gitea:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  vault:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  argocd:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"

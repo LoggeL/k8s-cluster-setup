@@ -1,0 +1,267 @@
+---
+# =============================================================================
+# Vault Setup Role - Initialize, Unseal, and Configure Vault
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Check Vault Status
+# -----------------------------------------------------------------------------
+- name: Check Vault initialization status
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/init"
+    method: GET
+    return_content: true
+  register: vault_init_status
+  tags:
+    - vault
+    - setup
+
+- name: Display Vault init status
+  ansible.builtin.debug:
+    msg: "Vault initialized: {{ vault_init_status.json.initialized }}"
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Initialize Vault
+# -----------------------------------------------------------------------------
+- name: Initialize Vault
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/init"
+    method: PUT
+    body_format: json
+    body:
+      secret_shares: 5
+      secret_threshold: 3
+    return_content: true
+    status_code: 200
+  register: vault_init_result
+  when: not vault_init_status.json.initialized
+  tags:
+    - vault
+    - setup
+
+- name: Save Vault keys to secure file
+  ansible.builtin.copy:
+    content: "{{ vault_init_result.json | to_nice_json }}"
+    dest: "{{ credentials_dir }}/vault-keys.json"
+    mode: '0600'
+    owner: root
+    group: root
+  when: vault_init_result is changed
+  tags:
+    - vault
+    - setup
+
+- name: Display IMPORTANT message about Vault keys
+  ansible.builtin.debug:
+    msg:
+      - "=========================================="
+      - "IMPORTANT: Vault has been initialized!"
+      - "Keys are stored at: {{ credentials_dir }}/vault-keys.json"
+      - "Root Token: {{ vault_init_result.json.root_token | default('already initialized') }}"
+      - "BACK UP THESE KEYS SECURELY!"
+      - "=========================================="
+  when: vault_init_result is changed
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Unseal Vault
+# -----------------------------------------------------------------------------
+- name: Read existing Vault keys
+  ansible.builtin.slurp:
+    src: "{{ credentials_dir }}/vault-keys.json"
+  register: vault_keys_file
+  tags:
+    - vault
+    - setup
+
+- name: Parse Vault keys
+  ansible.builtin.set_fact:
+    vault_keys: "{{ vault_keys_file.content | b64decode | from_json }}"
+  tags:
+    - vault
+    - setup
+
+- name: Check Vault seal status
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/seal-status"
+    method: GET
+    return_content: true
+  register: vault_seal_status
+  tags:
+    - vault
+    - setup
+
+- name: Unseal Vault (key 1)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body:
+      key: "{{ vault_keys.unseal_keys_b64[0] }}"
+  when: vault_seal_status.json.sealed
+  tags:
+    - vault
+    - setup
+
+- name: Unseal Vault (key 2)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body:
+      key: "{{ vault_keys.unseal_keys_b64[1] }}"
+  when: vault_seal_status.json.sealed
+  tags:
+    - vault
+    - setup
+
+- name: Unseal Vault (key 3)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body:
+      key: "{{ vault_keys.unseal_keys_b64[2] }}"
+  when: vault_seal_status.json.sealed
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Enable Auto-Unseal Service
+# -----------------------------------------------------------------------------
+- name: Enable and start vault-unseal service
+  ansible.builtin.systemd:
+    name: vault-unseal
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Configure Vault
+# -----------------------------------------------------------------------------
+- name: Enable KV secrets engine v2
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/mounts/secret"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ vault_keys.root_token }}"
+    body_format: json
+    body:
+      type: kv
+      options:
+        version: "2"
+    status_code: [200, 204, 400]  # 400 if already exists
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Store Initial Secrets
+# -----------------------------------------------------------------------------
+- name: Store Gitea admin credentials in Vault
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/secret/data/gitea/admin"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ vault_keys.root_token }}"
+    body_format: json
+    body:
+      data:
+        username: "{{ gitea_admin_user }}"
+        password: "{{ gitea_admin_password }}"
+        email: "{{ gitea_admin_email }}"
+    status_code: [200, 204]
+  tags:
+    - vault
+    - setup
+
+- name: Store Grafana admin credentials in Vault
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/secret/data/grafana/admin"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ vault_keys.root_token }}"
+    body_format: json
+    body:
+      data:
+        username: "{{ grafana_admin_user }}"
+        password: "{{ grafana_admin_password }}"
+    status_code: [200, 204]
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Create Policies for Kubernetes
+# -----------------------------------------------------------------------------
+- name: Create external-secrets policy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/policies/acl/external-secrets"
+    method: PUT
+    headers:
+      X-Vault-Token: "{{ vault_keys.root_token }}"
+    body_format: json
+    body:
+      policy: |
+        path "secret/data/*" {
+          capabilities = ["read", "list"]
+        }
+        path "secret/metadata/*" {
+          capabilities = ["read", "list"]
+        }
+    status_code: [200, 204]
+  tags:
+    - vault
+    - setup
+
+# -----------------------------------------------------------------------------
+# Enable Kubernetes Auth (for later use with ESO)
+# -----------------------------------------------------------------------------
+- name: Enable Kubernetes auth method
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/auth/kubernetes"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ vault_keys.root_token }}"
+    body_format: json
+    body:
+      type: kubernetes
+    status_code: [200, 204, 400]  # 400 if already enabled
+  tags:
+    - vault
+    - setup
+
+- name: Save root token to credentials file
+  ansible.builtin.copy:
+    content: |
+      Vault Root Token: {{ vault_keys.root_token }}
+      Vault URL: https://{{ vault_subdomain }}.{{ domain }}
+      
+      WARNING: Store this token securely and rotate it after initial setup!
+    dest: "{{ credentials_dir }}/vault-root-token.txt"
+    mode: '0600'
+    owner: root
+    group: root
+  tags:
+    - vault
+    - setup
+
+- name: Display Vault status
+  ansible.builtin.debug:
+    msg:
+      - "Vault is now initialized and unsealed"
+      - "Root token saved to: {{ credentials_dir }}/vault-root-token.txt"
+      - "Unseal keys saved to: {{ credentials_dir }}/vault-keys.json"
+      - "Auto-unseal service enabled"
+  tags:
+    - vault
+    - setup

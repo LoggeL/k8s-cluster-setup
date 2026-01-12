@@ -1,0 +1,243 @@
+---
+# =============================================================================
+# ArgoCD Role - Deploy and Configure ArgoCD
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Create Namespace
+# -----------------------------------------------------------------------------
+- name: Create ArgoCD namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ namespaces.argocd }}"
+        labels:
+          app.kubernetes.io/name: argocd
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Generate bcrypt hash for ArgoCD password
+# -----------------------------------------------------------------------------
+- name: Install passlib for bcrypt
+  ansible.builtin.pip:
+    name: passlib[bcrypt]
+    state: present
+  delegate_to: localhost
+  become: false
+  tags:
+    - argocd
+    - gitops
+
+- name: Generate bcrypt hash for ArgoCD admin password
+  ansible.builtin.set_fact:
+    argocd_password_hash: "{{ argocd_admin_password | password_hash('bcrypt') }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Install ArgoCD
+# -----------------------------------------------------------------------------
+- name: Install ArgoCD via Helm
+  kubernetes.core.helm:
+    name: argocd
+    chart_ref: argo/argo-cd
+    chart_version: "{{ argocd_version }}"
+    release_namespace: "{{ namespaces.argocd }}"
+    create_namespace: true
+    values:
+      global:
+        domain: "{{ argocd_subdomain }}.{{ domain }}"
+      configs:
+        params:
+          server.insecure: true  # TLS handled by Traefik
+        secret:
+          argocdServerAdminPassword: "{{ argocd_password_hash }}"
+      server:
+        replicas: 1
+        ingress:
+          enabled: false  # We'll create our own
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+      controller:
+        replicas: 1
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      repoServer:
+        replicas: 1
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+      applicationSet:
+        replicas: 1
+      redis:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+    wait: true
+    wait_timeout: 600s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Wait for ArgoCD
+# -----------------------------------------------------------------------------
+- name: Wait for ArgoCD server to be ready
+  ansible.builtin.command: >
+    kubectl -n {{ namespaces.argocd }} wait --for=condition=available 
+    deployment/argocd-server --timeout=300s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Create ArgoCD Ingress
+# -----------------------------------------------------------------------------
+- name: Create ArgoCD Ingress
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'ingress.yml.j2') | from_yaml }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Configure Gitea Repository
+# -----------------------------------------------------------------------------
+- name: Create secret for Gitea repository
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: gitea-repo-creds
+        namespace: "{{ namespaces.argocd }}"
+        labels:
+          argocd.argoproj.io/secret-type: repository
+      stringData:
+        type: git
+        url: "http://{{ host_ip }}:{{ gitea_http_port }}/{{ gitea_admin_user }}/{{ gitops_repo_name }}.git"
+        username: "{{ gitea_admin_user }}"
+        password: "{{ gitea_admin_password }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Save ArgoCD Credentials
+# -----------------------------------------------------------------------------
+- name: Save ArgoCD admin credentials
+  ansible.builtin.copy:
+    content: |
+      ArgoCD Admin Credentials
+      ========================
+      URL: https://{{ argocd_subdomain }}.{{ domain }}
+      Username: admin
+      Password: {{ argocd_admin_password }}
+      
+      CLI Login:
+      argocd login {{ argocd_subdomain }}.{{ domain }} --username admin --password '{{ argocd_admin_password }}'
+    dest: "{{ credentials_dir }}/argocd-admin.txt"
+    mode: '0600'
+    owner: root
+    group: root
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Deploy Root Application (App of Apps)
+# -----------------------------------------------------------------------------
+- name: Wait for ArgoCD CRDs to be ready
+  ansible.builtin.shell: |
+    kubectl get crd applications.argoproj.io -o jsonpath='{.status.conditions[?(@.type=="Established")].status}'
+  register: crd_status
+  until: crd_status.stdout == "True"
+  retries: 12
+  delay: 5
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  tags:
+    - argocd
+    - gitops
+
+- name: Deploy root Application (App of Apps)
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'root-application.yml.j2') | from_yaml }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Wait for TLS Certificate
+# -----------------------------------------------------------------------------
+- name: Wait for ArgoCD certificate to be ready
+  ansible.builtin.shell: |
+    kubectl get certificate -n {{ namespaces.argocd }} argocd-tls -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: argocd_cert
+  until: argocd_cert.stdout == "True"
+  retries: 30
+  delay: 10
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  failed_when: false
+  tags:
+    - argocd
+    - gitops
+
+# -----------------------------------------------------------------------------
+# Display Summary
+# -----------------------------------------------------------------------------
+- name: Display ArgoCD setup summary
+  ansible.builtin.debug:
+    msg:
+      - "ArgoCD deployed successfully!"
+      - "URL: https://{{ argocd_subdomain }}.{{ domain }}"
+      - "Username: admin"
+      - "Password: (saved to {{ credentials_dir }}/argocd-admin.txt)"
+      - "Gitea repository connected"
+      - "Root Application deployed"
+  tags:
+    - argocd
+    - gitops

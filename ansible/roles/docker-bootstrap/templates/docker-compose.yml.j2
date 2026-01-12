@@ -1,0 +1,66 @@
+---
+# Docker Compose for Bootstrap Services
+# Gitea and Vault bound to localhost only
+
+services:
+  gitea:
+    image: gitea/gitea:{{ gitea_version }}
+    container_name: gitea
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__server__DOMAIN={{ gitea_subdomain }}.{{ domain }}
+      - GITEA__server__ROOT_URL=https://{{ gitea_subdomain }}.{{ domain }}/
+      - GITEA__server__HTTP_PORT={{ gitea_http_port }}
+      - GITEA__server__SSH_DOMAIN={{ gitea_subdomain }}.{{ domain }}
+      - GITEA__server__SSH_PORT={{ gitea_ssh_port }}
+      - GITEA__server__SSH_LISTEN_PORT=22
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__service__DISABLE_REGISTRATION=true
+      - GITEA__webhook__ALLOWED_HOST_LIST=*
+    volumes:
+      - {{ gitea_data_dir }}:/data
+      - {{ gitea_config_dir }}:/etc/gitea
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "127.0.0.1:{{ gitea_http_port }}:{{ gitea_http_port }}"
+      - "127.0.0.1:{{ gitea_ssh_port }}:22"
+    networks:
+      - {{ docker_network_name }}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:{{ gitea_http_port }}/api/v1/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  vault:
+    image: hashicorp/vault:{{ vault_version }}
+    container_name: vault
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK
+    environment:
+      - VAULT_ADDR=http://127.0.0.1:{{ vault_port }}
+      - VAULT_API_ADDR=http://127.0.0.1:{{ vault_port }}
+    volumes:
+      - {{ vault_data_dir }}:/vault/file
+      - {{ vault_config_dir }}:/vault/config
+    ports:
+      - "127.0.0.1:{{ vault_port }}:{{ vault_port }}"
+    networks:
+      - {{ docker_network_name }}
+    command: server
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:{{ vault_port }}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+networks:
+  {{ docker_network_name }}:
+    driver: bridge

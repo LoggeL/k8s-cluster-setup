@@ -1,0 +1,135 @@
+---
+# =============================================================================
+# cert-manager Role - TLS Certificate Management
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Namespace
+# -----------------------------------------------------------------------------
+- name: Create cert-manager namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ namespaces.cert_manager }}"
+        labels:
+          app.kubernetes.io/name: cert-manager
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - cert-manager
+    - tls
+
+# -----------------------------------------------------------------------------
+# Install cert-manager
+# -----------------------------------------------------------------------------
+- name: Install cert-manager CRDs
+  ansible.builtin.command: >
+    kubectl apply -f 
+    https://github.com/cert-manager/cert-manager/releases/download/{{ cert_manager_version }}/cert-manager.crds.yaml
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: crds_result
+  changed_when: "'created' in crds_result.stdout or 'configured' in crds_result.stdout"
+  tags:
+    - cert-manager
+    - tls
+
+- name: Install cert-manager via Helm
+  kubernetes.core.helm:
+    name: cert-manager
+    chart_ref: jetstack/cert-manager
+    chart_version: "{{ cert_manager_version }}"
+    release_namespace: "{{ namespaces.cert_manager }}"
+    create_namespace: true
+    values:
+      installCRDs: false  # Already installed above
+      replicaCount: 1
+      webhook:
+        replicaCount: 1
+      cainjector:
+        replicaCount: 1
+    wait: true
+    wait_timeout: 300s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - cert-manager
+    - tls
+
+# -----------------------------------------------------------------------------
+# Wait for cert-manager to be ready
+# -----------------------------------------------------------------------------
+- name: Wait for cert-manager webhook to be ready
+  ansible.builtin.command: >
+    kubectl -n {{ namespaces.cert_manager }} wait --for=condition=available 
+    deployment/cert-manager-webhook --timeout=120s
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  tags:
+    - cert-manager
+    - tls
+
+- name: Wait a bit more for webhook to stabilize
+  ansible.builtin.pause:
+    seconds: 15
+  tags:
+    - cert-manager
+    - tls
+
+# -----------------------------------------------------------------------------
+# Create ClusterIssuer
+# -----------------------------------------------------------------------------
+- name: Create Let's Encrypt ClusterIssuer (Production)
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'clusterissuer.yml.j2') | from_yaml }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - cert-manager
+    - tls
+
+- name: Create Let's Encrypt ClusterIssuer (Staging)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata:
+        name: letsencrypt-staging
+      spec:
+        acme:
+          server: https://acme-staging-v02.api.letsencrypt.org/directory
+          email: "{{ letsencrypt_email }}"
+          privateKeySecretRef:
+            name: letsencrypt-staging-key
+          solvers:
+            - http01:
+                ingress:
+                  class: traefik
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - cert-manager
+    - tls
+
+- name: Verify ClusterIssuers
+  ansible.builtin.command: kubectl get clusterissuers
+  register: issuers
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - cert-manager
+    - tls
+
+- name: Display ClusterIssuers
+  ansible.builtin.debug:
+    msg: "{{ issuers.stdout_lines }}"
+  tags:
+    - cert-manager
+    - tls

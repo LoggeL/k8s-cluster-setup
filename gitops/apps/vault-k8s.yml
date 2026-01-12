@@ -1,0 +1,72 @@
+---
+# =============================================================================
+# Vault K8s Application (Phase 4 Migration)
+# =============================================================================
+# This application is DISABLED by default.
+# Enable it when ready to migrate Vault from Docker to Kubernetes.
+#
+# Migration Steps:
+# 1. Take a snapshot: vault operator raft snapshot save backup.snap
+# 2. Set enabled: true below
+# 3. Wait for K8s Vault to deploy
+# 4. Restore snapshot to K8s Vault
+# 5. Update DNS/Ingress to point to K8s Vault
+# 6. Stop Docker Vault container
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vault-k8s
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://helm.releases.hashicorp.com
+    chart: vault
+    targetRevision: 0.27.0
+    helm:
+      releaseName: vault
+      values: |
+        # DISABLED - Enable when ready for migration
+        global:
+          enabled: false
+
+        server:
+          enabled: false
+          standalone:
+            enabled: true
+          dataStorage:
+            enabled: true
+            size: 5Gi
+          ingress:
+            enabled: true
+            ingressClassName: traefik
+            annotations:
+              cert-manager.io/cluster-issuer: letsencrypt-prod
+            hosts:
+              - host: vault.example.com  # TODO: Update
+            tls:
+              - secretName: vault-k8s-tls
+                hosts:
+                  - vault.example.com
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+        ui:
+          enabled: true
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: vault
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

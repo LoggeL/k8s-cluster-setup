@@ -1,0 +1,46 @@
+#!/bin/bash
+# Vault Auto-Unseal Script
+# This script reads unseal keys from a secure file and unseals Vault
+
+set -e
+
+VAULT_ADDR="http://127.0.0.1:{{ vault_port }}"
+KEYS_FILE="{{ credentials_dir }}/vault-keys.json"
+
+# Wait for Vault to be available
+echo "Waiting for Vault to be available..."
+until curl -s "${VAULT_ADDR}/v1/sys/health" > /dev/null 2>&1; do
+    sleep 2
+done
+
+# Check if Vault is sealed
+SEALED=$(curl -s "${VAULT_ADDR}/v1/sys/seal-status" | jq -r '.sealed')
+
+if [ "$SEALED" = "true" ]; then
+    echo "Vault is sealed. Attempting to unseal..."
+    
+    if [ ! -f "$KEYS_FILE" ]; then
+        echo "ERROR: Keys file not found at $KEYS_FILE"
+        exit 1
+    fi
+    
+    # Read unseal keys and unseal Vault
+    KEYS=$(jq -r '.unseal_keys_b64[]' "$KEYS_FILE" | head -3)
+    
+    for KEY in $KEYS; do
+        curl -s -X PUT "${VAULT_ADDR}/v1/sys/unseal" \
+            -H "Content-Type: application/json" \
+            -d "{\"key\": \"$KEY\"}" > /dev/null
+    done
+    
+    # Verify unseal
+    SEALED=$(curl -s "${VAULT_ADDR}/v1/sys/seal-status" | jq -r '.sealed')
+    if [ "$SEALED" = "false" ]; then
+        echo "Vault successfully unsealed!"
+    else
+        echo "ERROR: Failed to unseal Vault"
+        exit 1
+    fi
+else
+    echo "Vault is already unsealed"
+fi

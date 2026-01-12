@@ -1,0 +1,306 @@
+---
+# =============================================================================
+# Network Policies Role - Implement Network Segmentation
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Default Deny Policies
+# -----------------------------------------------------------------------------
+- name: Create default deny policy for argocd namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: default-deny-all
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Ingress
+          - Egress
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Create default deny policy for external-secrets namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: default-deny-all
+        namespace: "{{ namespaces.external_secrets }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Ingress
+          - Egress
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Create default deny policy for monitoring namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: default-deny-all
+        namespace: "{{ namespaces.monitoring }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Ingress
+          - Egress
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  failed_when: false  # Namespace may not exist yet
+  tags:
+    - network-policies
+    - security
+
+# -----------------------------------------------------------------------------
+# ArgoCD Network Policies
+# -----------------------------------------------------------------------------
+- name: Allow ArgoCD to access DNS
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-dns
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+            ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow ArgoCD to access Kubernetes API
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-k8s-api
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - ipBlock:
+                  cidr: "{{ host_ip }}/32"
+            ports:
+              - protocol: TCP
+                port: 6443
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow ArgoCD to access Gitea
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-gitea
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - ipBlock:
+                  cidr: "{{ host_ip }}/32"
+            ports:
+              - protocol: TCP
+                port: "{{ gitea_http_port }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow ingress to ArgoCD from Traefik
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-traefik-ingress
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: argocd-server
+        policyTypes:
+          - Ingress
+        ingress:
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+            ports:
+              - protocol: TCP
+                port: 8080
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow ArgoCD internal communication
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-argocd-internal
+        namespace: "{{ namespaces.argocd }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Ingress
+          - Egress
+        ingress:
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: "{{ namespaces.argocd }}"
+        egress:
+          - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: "{{ namespaces.argocd }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+# -----------------------------------------------------------------------------
+# External Secrets Network Policies
+# -----------------------------------------------------------------------------
+- name: Allow External Secrets to access DNS
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-dns
+        namespace: "{{ namespaces.external_secrets }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+            ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow External Secrets to access Vault
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-vault
+        namespace: "{{ namespaces.external_secrets }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - ipBlock:
+                  cidr: "{{ host_ip }}/32"
+            ports:
+              - protocol: TCP
+                port: "{{ vault_port }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Allow External Secrets to access Kubernetes API
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-k8s-api
+        namespace: "{{ namespaces.external_secrets }}"
+      spec:
+        podSelector: {}
+        policyTypes:
+          - Egress
+        egress:
+          - to:
+              - ipBlock:
+                  cidr: "{{ host_ip }}/32"
+            ports:
+              - protocol: TCP
+                port: 6443
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - network-policies
+    - security
+
+- name: Display network policies status
+  ansible.builtin.debug:
+    msg:
+      - "Network policies applied:"
+      - "  - Default deny in argocd, external-secrets, monitoring namespaces"
+      - "  - ArgoCD allowed: DNS, K8s API, Gitea, internal comms, Traefik ingress"
+      - "  - External Secrets allowed: DNS, Vault, K8s API"
+  tags:
+    - network-policies
+    - security

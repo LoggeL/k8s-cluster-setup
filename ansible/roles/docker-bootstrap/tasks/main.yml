@@ -1,0 +1,137 @@
+---
+# =============================================================================
+# Docker Bootstrap Role - Deploy Gitea and Vault as Docker Containers
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Create Directories
+# -----------------------------------------------------------------------------
+- name: Create bootstrap directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+    owner: root
+    group: root
+  loop:
+    - "{{ bootstrap_dir }}"
+    - "{{ gitea_data_dir }}"
+    - "{{ gitea_config_dir }}"
+    - "{{ vault_data_dir }}"
+    - "{{ vault_config_dir }}"
+  tags:
+    - docker
+    - bootstrap
+
+# -----------------------------------------------------------------------------
+# Vault Configuration
+# -----------------------------------------------------------------------------
+- name: Create Vault configuration file
+  ansible.builtin.template:
+    src: vault-config.hcl.j2
+    dest: "{{ vault_config_dir }}/vault.hcl"
+    mode: '0644'
+  notify: restart vault container
+  tags:
+    - docker
+    - vault
+    - bootstrap
+
+# -----------------------------------------------------------------------------
+# Docker Network
+# -----------------------------------------------------------------------------
+- name: Create Docker network for bootstrap services
+  community.docker.docker_network:
+    name: "{{ docker_network_name }}"
+    state: present
+  tags:
+    - docker
+    - bootstrap
+
+# -----------------------------------------------------------------------------
+# Deploy docker-compose
+# -----------------------------------------------------------------------------
+- name: Create docker-compose file
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ bootstrap_dir }}/docker-compose.yml"
+    mode: '0644'
+  tags:
+    - docker
+    - bootstrap
+
+- name: Start bootstrap services with docker-compose
+  community.docker.docker_compose_v2:
+    project_src: "{{ bootstrap_dir }}"
+    state: present
+  register: docker_compose_result
+  tags:
+    - docker
+    - bootstrap
+
+# -----------------------------------------------------------------------------
+# Wait for Services
+# -----------------------------------------------------------------------------
+- name: Wait for Gitea to be healthy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gitea_http_port }}/api/v1/version"
+    method: GET
+    status_code: 200
+  register: gitea_health
+  until: gitea_health.status == 200
+  retries: 30
+  delay: 5
+  tags:
+    - docker
+    - gitea
+    - bootstrap
+
+- name: Wait for Vault to be responding
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vault_port }}/v1/sys/health"
+    method: GET
+    status_code: [200, 429, 472, 473, 501, 503]  # Various Vault states
+  register: vault_health
+  until: vault_health.status in [200, 429, 472, 473, 501, 503]
+  retries: 30
+  delay: 5
+  tags:
+    - docker
+    - vault
+    - bootstrap
+
+- name: Display bootstrap services status
+  ansible.builtin.debug:
+    msg:
+      - "Gitea: http://127.0.0.1:{{ gitea_http_port }}"
+      - "Vault: http://127.0.0.1:{{ vault_port }}"
+      - "Services are bound to localhost only - accessible via K3s Traefik"
+  tags:
+    - docker
+    - bootstrap
+
+# -----------------------------------------------------------------------------
+# Create Vault Auto-Unseal Service
+# -----------------------------------------------------------------------------
+- name: Create Vault unseal script
+  ansible.builtin.template:
+    src: vault-unseal.sh.j2
+    dest: "{{ bootstrap_dir }}/vault-unseal.sh"
+    mode: '0700'
+    owner: root
+    group: root
+  tags:
+    - docker
+    - vault
+    - bootstrap
+
+- name: Create Vault unseal systemd service
+  ansible.builtin.template:
+    src: vault-unseal.service.j2
+    dest: /etc/systemd/system/vault-unseal.service
+    mode: '0644'
+  notify: reload systemd
+  tags:
+    - docker
+    - vault
+    - bootstrap

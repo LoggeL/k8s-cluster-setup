@@ -1,0 +1,180 @@
+---
+# =============================================================================
+# External Services Role - Create K8s Ingress for Docker Services
+# =============================================================================
+# This role creates Kubernetes Services and Ingresses that route to the
+# Docker-based Gitea and Vault containers running on localhost
+
+# -----------------------------------------------------------------------------
+# Create Namespaces
+# -----------------------------------------------------------------------------
+- name: Create namespaces for external services
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+  loop:
+    - "{{ namespaces.gitea }}"
+    - "{{ namespaces.vault }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - ingress
+
+# -----------------------------------------------------------------------------
+# Gitea External Service
+# -----------------------------------------------------------------------------
+- name: Create Gitea Endpoints
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Endpoints
+      metadata:
+        name: gitea-external
+        namespace: "{{ namespaces.gitea }}"
+      subsets:
+        - addresses:
+            - ip: "{{ host_ip }}"
+          ports:
+            - port: "{{ gitea_http_port }}"
+              name: http
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - gitea
+
+- name: Create Gitea Service (headless)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: gitea-external
+        namespace: "{{ namespaces.gitea }}"
+      spec:
+        ports:
+          - port: 80
+            targetPort: "{{ gitea_http_port }}"
+            protocol: TCP
+            name: http
+        clusterIP: None
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - gitea
+
+- name: Create Gitea Ingress
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'gitea-ingress.yml.j2') | from_yaml }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - gitea
+
+# -----------------------------------------------------------------------------
+# Vault External Service
+# -----------------------------------------------------------------------------
+- name: Create Vault Endpoints
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Endpoints
+      metadata:
+        name: vault-external
+        namespace: "{{ namespaces.vault }}"
+      subsets:
+        - addresses:
+            - ip: "{{ host_ip }}"
+          ports:
+            - port: "{{ vault_port }}"
+              name: http
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - vault
+
+- name: Create Vault Service (headless)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: vault-external
+        namespace: "{{ namespaces.vault }}"
+      spec:
+        ports:
+          - port: 80
+            targetPort: "{{ vault_port }}"
+            protocol: TCP
+            name: http
+        clusterIP: None
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - vault
+
+- name: Create Vault Ingress
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'vault-ingress.yml.j2') | from_yaml }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tags:
+    - external-services
+    - vault
+
+# -----------------------------------------------------------------------------
+# Verification
+# -----------------------------------------------------------------------------
+- name: Wait for Gitea certificate to be ready
+  ansible.builtin.shell: |
+    kubectl get certificate -n {{ namespaces.gitea }} gitea-tls -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: gitea_cert
+  until: gitea_cert.stdout == "True"
+  retries: 30
+  delay: 10
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  failed_when: false
+  tags:
+    - external-services
+    - verification
+
+- name: Wait for Vault certificate to be ready
+  ansible.builtin.shell: |
+    kubectl get certificate -n {{ namespaces.vault }} vault-tls -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: vault_cert
+  until: vault_cert.stdout == "True"
+  retries: 30
+  delay: 10
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  changed_when: false
+  failed_when: false
+  tags:
+    - external-services
+    - verification
+
+- name: Display external services status
+  ansible.builtin.debug:
+    msg:
+      - "External services configured:"
+      - "  Gitea: https://{{ gitea_subdomain }}.{{ domain }}"
+      - "  Vault: https://{{ vault_subdomain }}.{{ domain }}"
+  tags:
+    - external-services

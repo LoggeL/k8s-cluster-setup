@@ -1,0 +1,197 @@
+---
+# =============================================================================
+# K8s Cluster Setup - Main Playbook
+# =============================================================================
+#
+# This playbook deploys a complete Kubernetes platform with:
+# - K3s (lightweight Kubernetes)
+# - Gitea (Git server - Docker bootstrap)
+# - HashiCorp Vault (Secrets management - Docker bootstrap)
+# - cert-manager (TLS automation)
+# - External Secrets Operator (Vault → K8s secrets sync)
+# - ArgoCD (GitOps continuous delivery)
+# - Network Policies (Security)
+# - Prometheus + Grafana (Monitoring - via ArgoCD)
+#
+# Usage:
+#   # Full deployment
+#   ansible-playbook playbook.yml --ask-vault-pass
+#
+#   # With vault password file
+#   ansible-playbook playbook.yml --vault-password-file ~/.vault_password
+#
+#   # Specific phases
+#   ansible-playbook playbook.yml --tags infrastructure
+#   ansible-playbook playbook.yml --tags bootstrap
+#   ansible-playbook playbook.yml --tags gitops
+#
+# =============================================================================
+
+- name: Deploy K8s Platform
+  hosts: k3s_cluster
+  gather_facts: true
+  become: true
+
+  # ---------------------------------------------------------------------------
+  # Pre-flight checks
+  # ---------------------------------------------------------------------------
+  pre_tasks:
+    - name: Verify Ansible version
+      ansible.builtin.assert:
+        that:
+          - ansible_version.major >= 2
+          - ansible_version.minor >= 14
+        fail_msg: "Ansible 2.14+ is required. Current: {{ ansible_version.full }}"
+        success_msg: "Ansible version {{ ansible_version.full }} is compatible"
+      tags: always
+
+    - name: Verify target is Linux
+      ansible.builtin.assert:
+        that:
+          - ansible_system == "Linux"
+        fail_msg: "This playbook only supports Linux targets"
+        success_msg: "Target system is Linux"
+      tags: always
+
+    - name: Display deployment info
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "K8s Cluster Setup"
+          - "=========================================="
+          - "Target: {{ inventory_hostname }} ({{ host_ip }})"
+          - "Domain: {{ domain }}"
+          - "K3s Version: {{ k3s_version }}"
+          - "=========================================="
+          - "Services to be deployed:"
+          - "  - Gitea: https://{{ gitea_subdomain }}.{{ domain }}"
+          - "  - Vault: https://{{ vault_subdomain }}.{{ domain }}"
+          - "  - ArgoCD: https://{{ argocd_subdomain }}.{{ domain }}"
+          - "  - Grafana: https://{{ grafana_subdomain }}.{{ domain }}"
+          - "  - Prometheus: https://{{ prometheus_subdomain }}.{{ domain }}"
+          - "=========================================="
+      tags: always
+
+  # ---------------------------------------------------------------------------
+  # Phase 1: Infrastructure Foundation
+  # ---------------------------------------------------------------------------
+  roles:
+    # System preparation
+    - role: common
+      tags:
+        - infrastructure
+        - common
+        - prereqs
+
+    # Install K3s Kubernetes
+    - role: k3s
+      tags:
+        - infrastructure
+        - k3s
+        - kubernetes
+
+    # Install Helm package manager
+    - role: helm
+      tags:
+        - infrastructure
+        - helm
+        - tools
+
+    # Deploy cert-manager for TLS
+    - role: cert-manager
+      tags:
+        - infrastructure
+        - cert-manager
+        - tls
+
+  # ---------------------------------------------------------------------------
+  # Phase 2: Bootstrap Services (Docker)
+  # ---------------------------------------------------------------------------
+    # Deploy Gitea and Vault as Docker containers
+    - role: docker-bootstrap
+      tags:
+        - bootstrap
+        - docker
+        - gitea
+        - vault
+
+    # Initialize and configure Vault
+    - role: vault-setup
+      tags:
+        - bootstrap
+        - vault
+        - secrets
+
+    # Configure Gitea and push GitOps manifests
+    - role: gitea-setup
+      tags:
+        - bootstrap
+        - gitea
+        - git
+
+    # Create K8s Ingress for Docker services
+    - role: external-services
+      tags:
+        - bootstrap
+        - ingress
+        - routing
+
+  # ---------------------------------------------------------------------------
+  # Phase 3: GitOps Platform
+  # ---------------------------------------------------------------------------
+    # Deploy External Secrets Operator
+    - role: external-secrets
+      tags:
+        - gitops
+        - external-secrets
+        - secrets
+
+    # Deploy ArgoCD
+    - role: argocd
+      tags:
+        - gitops
+        - argocd
+
+    # Apply network policies
+    - role: network-policies
+      tags:
+        - gitops
+        - network-policies
+        - security
+
+  # ---------------------------------------------------------------------------
+  # Post-deployment summary
+  # ---------------------------------------------------------------------------
+  post_tasks:
+    - name: Display deployment summary
+      ansible.builtin.debug:
+        msg:
+          - ""
+          - "=========================================="
+          - "DEPLOYMENT COMPLETE!"
+          - "=========================================="
+          - ""
+          - "Service URLs:"
+          - "  ArgoCD:     https://{{ argocd_subdomain }}.{{ domain }}"
+          - "  Gitea:      https://{{ gitea_subdomain }}.{{ domain }}"
+          - "  Vault:      https://{{ vault_subdomain }}.{{ domain }}"
+          - "  Grafana:    https://{{ grafana_subdomain }}.{{ domain }}"
+          - "  Prometheus: https://{{ prometheus_subdomain }}.{{ domain }}"
+          - ""
+          - "Credentials stored on target server:"
+          - "  {{ credentials_dir }}/gitea-admin.txt"
+          - "  {{ credentials_dir }}/vault-keys.json"
+          - "  {{ credentials_dir }}/vault-root-token.txt"
+          - "  {{ credentials_dir }}/argocd-admin.txt"
+          - ""
+          - "Kubeconfig copied to:"
+          - "  {{ playbook_dir }}/../kubeconfig-{{ inventory_hostname }}.yaml"
+          - ""
+          - "Next steps:"
+          - "  1. Verify DNS records point to {{ host_ip }}"
+          - "  2. Wait for TLS certificates to be issued"
+          - "  3. Access ArgoCD to view GitOps applications"
+          - "  4. Check Vault for stored secrets"
+          - ""
+          - "=========================================="
+      tags: always

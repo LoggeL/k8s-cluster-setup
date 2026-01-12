@@ -1,0 +1,25 @@
+# Vault Configuration
+# File storage backend for single-node setup
+
+ui = true
+
+listener "tcp" {
+  address     = "0.0.0.0:{{ vault_port }}"
+  tls_disable = true  # TLS handled by Traefik
+}
+
+storage "file" {
+  path = "/vault/file"
+}
+
+# Disable mlock for container environments
+disable_mlock = true
+
+# API address
+api_addr = "http://127.0.0.1:{{ vault_port }}"
+
+# Cluster address (not used in single-node)
+cluster_addr = "http://127.0.0.1:8201"
+
+# Log level
+log_level = "info"
